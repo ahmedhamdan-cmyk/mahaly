@@ -50,13 +50,16 @@ async function bootDesktopApp() {
     dataDir,
   });
 
-  const iconCandidate = resolveAssetPath('sahl.ico');
+  const mahalyIcoCandidate = resolveAssetPath('mahaly.ico');
+  const sahlIcoCandidate = resolveAssetPath('sahl.ico');
   const pngCandidate = resolveAssetPath('dist', 'pwa-512x512.png');
-  const windowIcon = fs.existsSync(iconCandidate)
-    ? iconCandidate
-    : fs.existsSync(pngCandidate)
-      ? pngCandidate
-      : undefined;
+  const windowIcon = fs.existsSync(mahalyIcoCandidate)
+    ? mahalyIcoCandidate
+    : fs.existsSync(sahlIcoCandidate)
+      ? sahlIcoCandidate
+      : fs.existsSync(pngCandidate)
+        ? pngCandidate
+        : undefined;
 
   let windowTitle = 'ابو عمر لإدارة الأعمال';
   try {

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:abu_omar_erp/local_server.dart';
+import 'package:mahaly_erp/local_server.dart';
 
 void main() {
   test('AppMetaInfo fallback values are present', () {

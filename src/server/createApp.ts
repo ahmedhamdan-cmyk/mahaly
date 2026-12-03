@@ -56,6 +56,7 @@ import {
 } from '../shared/licenseUtils';
 import { getServerHostInfo, signDeviceReceipt } from './hostIdentity';
 import {
+  buildFlutterProjectBundleZip,
   buildWindowsInstallerZip,
   buildWindowsSetupExe,
   getDesktopArtifactsStatus,
@@ -997,6 +998,7 @@ export function createApp() {
       appVersion: '1.1.0',
       windowsInstallerReady: status.ready,
       exeInstallerAvailable: status.exeInstallerAvailable,
+      flutterBundleReady: status.flutterBundleReady,
       distReady: status.distReady,
       serverBundleReady: status.serverBundleReady,
       isEphemeralHost: IS_EPHEMERAL,
@@ -1100,6 +1102,60 @@ export function createApp() {
 
   app.get('/api/desktop/download-windows', handleDesktopDownload);
   app.post('/api/desktop/download-windows', handleDesktopDownload);
+
+  const handleFlutterBundleDownload = async (req: express.Request, res: express.Response) => {
+    try {
+      const serverHost = getServerHostInfo();
+      const clientDevice = getRequestDeviceContext(req);
+      const currentDb = ensureDb();
+      assertLicenseActive(currentDb);
+      assertDeviceAuthorized(currentDb, clientDevice.deviceId, serverHost.hostHash, {
+        isEphemeralHost: IS_EPHEMERAL,
+      });
+
+      const body = (req.body || {}) as {
+        includeCurrentData?: boolean;
+        dbSnapshot?: SahlDatabase;
+      };
+      const includeCurrentData =
+        req.method === 'GET'
+          ? req.query.includeData !== '0'
+          : body.includeCurrentData !== false;
+
+      let dbForBundle = currentDb;
+      if (includeCurrentData && body.dbSnapshot && body.dbSnapshot.settings && Array.isArray(body.dbSnapshot.items)) {
+        const normalizedSnapshot = normalizeDb(body.dbSnapshot);
+        dbForBundle = {
+          ...normalizedSnapshot,
+          settings: {
+            ...normalizedSnapshot.settings,
+            appLicense: currentDb.settings.appLicense
+              ? { ...currentDb.settings.appLicense }
+              : normalizedSnapshot.settings.appLicense,
+          },
+        };
+      }
+
+      const { buffer, filename, asciiFilename } = await buildFlutterProjectBundleZip({
+        db: dbForBundle,
+        includeCurrentData,
+      });
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+      );
+      res.setHeader('X-Installer-Filename', encodeURIComponent(filename));
+      res.setHeader('Content-Length', String(buffer.length));
+      res.send(buffer);
+    } catch (err) {
+      handleError(res, err);
+    }
+  };
+
+  app.get('/api/desktop/download-flutter-bundle', handleFlutterBundleDownload);
+  app.post('/api/desktop/download-flutter-bundle', handleFlutterBundleDownload);
 
   return app;
 }

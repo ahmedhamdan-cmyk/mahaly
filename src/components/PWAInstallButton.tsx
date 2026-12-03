@@ -37,6 +37,7 @@ interface DesktopInfoResponse {
   appVersion?: string;
   windowsInstallerReady?: boolean;
   exeInstallerAvailable?: boolean;
+  flutterBundleReady?: boolean;
   isEphemeralHost?: boolean;
 }
 
@@ -79,7 +80,7 @@ export function DesktopInstallerModal({
     usePWAInstall();
 
   const [includeCurrentData, setIncludeCurrentData] = useState(true);
-  const [downloading, setDownloading] = useState<'exe' | 'zip' | null>(null);
+  const [downloading, setDownloading] = useState<'exe' | 'zip' | 'flutter' | null>(null);
   const [downloadedFilename, setDownloadedFilename] = useState('');
   const [downloadError, setDownloadError] = useState('');
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfoResponse | null>(null);
@@ -183,6 +184,65 @@ export function DesktopInstallerModal({
       showToast(`تم بدء تحميل ${filename} بنجاح`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'حدث خطأ أثناء تحميل نسخة الكمبيوتر';
+      setDownloadError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const handleDownloadFlutterBundle = async () => {
+    setDownloading('flutter');
+    setDownloadError('');
+    setDownloadedFilename('');
+    try {
+      const res = await fetch('/api/desktop/download-flutter-bundle', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getDeviceHeaders(),
+        },
+        body: JSON.stringify({
+          includeCurrentData,
+          dbSnapshot: includeCurrentData ? db : undefined,
+        }),
+      });
+
+      if (!res.ok) {
+        let msg = 'تعذر تجهيز حزمة Flutter و GitHub حالياً.';
+        try {
+          const errJson = (await res.json()) as { error?: string };
+          if (errJson?.error) msg = errJson.error;
+        } catch {
+          // Keep default message
+        }
+        throw new Error(msg);
+      }
+
+      const customHeaderName = res.headers.get('X-Installer-Filename');
+      let filename = 'AbuOmarERP_Flutter_GitHub_Codemagic.zip';
+      if (customHeaderName) {
+        try {
+          filename = decodeURIComponent(customHeaderName);
+        } catch {
+          // Keep default
+        }
+      }
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setDownloadedFilename(filename);
+      showToast(`تم بدء تحميل ${filename} بنجاح`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'حدث خطأ أثناء تحميل حزمة Flutter';
       setDownloadError(msg);
       showToast(msg, 'error');
     } finally {
@@ -298,9 +358,11 @@ export function DesktopInstallerModal({
                   <span>تم تحميل الملف: {downloadedFilename}</span>
                 </div>
                 <p>
-                  {downloadedFilename.endsWith('.exe')
-                    ? 'افتح الملف الآن واضغط (التالي ← تثبيت ← إنهاء) لتثبيت البرنامج على جهازك فوراً!'
-                    : 'فك الضغط ثم اضغط مرتين على Install-Sahl-Windows.bat لتثبيت البرنامج.'}
+                  {downloadedFilename.includes('Flutter_GitHub')
+                    ? 'فك الضغط ثم ارفع الملفات إلى مستودع GitHub جديد (أو اربطه بـ Codemagic) ليتم بناء ملفات التثبيت .exe و .dmg و .apk تلقائياً.'
+                    : downloadedFilename.endsWith('.exe')
+                      ? 'افتح الملف الآن واضغط (التالي ← تثبيت ← إنهاء) لتثبيت البرنامج على جهازك فوراً!'
+                      : 'فك الضغط ثم اضغط مرتين على Install-Mahaly-Windows.bat لتثبيت البرنامج.'}
                 </p>
               </div>
             )}
@@ -332,13 +394,18 @@ export function DesktopInstallerModal({
                     <strong>1.</strong> اضغط كليك يمين على الملف المحمّل واختر <strong>فك الضغط (Extract All)</strong>.
                   </li>
                   <li>
-                    <strong>2.</strong> اضغط مرتين على ملف{' '}
+                    <strong>2.</strong> للتثبيت على الكمبيوتر اضغط مرتين على{' '}
                     <code className="bg-slate-100 border border-slate-300 px-1.5 py-0.5 rounded font-mono-num text-slate-900 font-bold" dir="ltr">
-                      Install-Sahl-Windows.bat
+                      Install-Mahaly-Windows.bat
+                    </code>{' '}
+                    (أو للتشغيل المحمول مباشرة من الفلاشة اضغط{' '}
+                    <code className="bg-slate-100 border border-slate-300 px-1.5 py-0.5 rounded font-mono-num text-slate-900 font-bold" dir="ltr">
+                      Run-Portable.bat
                     </code>
+                    ).
                   </li>
                   <li>
-                    <strong>3.</strong> سيتم التثبيت وإنشاء أيقونة على سطح المكتب وقائمة ابدأ تلقائياً.
+                    <strong>3.</strong> سيتم إنشاء أيقونة على سطح المكتب وقائمة ابدأ، مع اختصار <strong>نقل البرنامج لجهاز آخر</strong> لتصدير البرنامج ببياناتك ومحرك التشغيل على فلاشة لتثبيته على أي كمبيوتر آخر بدون إنترنت.
                   </li>
                 </ol>
               )}
@@ -347,6 +414,40 @@ export function DesktopInstallerModal({
               </div>
             </div>
           </div>
+
+          {desktopInfo?.flutterBundleReady !== false && (
+            <div className="border border-sky-200 rounded-xl p-4 bg-sky-50/60 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="font-extrabold text-slate-900 flex items-center gap-2 text-xs sm:text-sm">
+                    <FolderArchive className="w-4 h-4 text-[#0284C7]" />
+                    <span>حزمة Flutter + GitHub + Codemagic الجاهزة (لإنتاج ملف Setup .EXE / DMG / APK)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    تحتوي على مشروع Flutter مُعد بالكامل مع ملفات البناء التلقائي لـ GitHub Actions و Codemagic — فك الضغط وارفعها إلى مستودع GitHub للحصول على ملف التسطيب .exe أو نسخة الماك أو الأندرويد بدون كتابة أوامر.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={downloading !== null}
+                  onClick={() => void handleDownloadFlutterBundle()}
+                  className="bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0"
+                >
+                  {downloading === 'flutter' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>جاري التجهيز...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>تحميل حزمة Flutter + GitHub (.ZIP)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Secondary Section: Browser App / iPad / Mac quick install */}
           <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">

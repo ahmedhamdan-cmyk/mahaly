@@ -33,9 +33,17 @@ if (fs.existsSync(winRunnerDir)) {
   const mainCpp = path.join(winRunnerDir, 'main.cpp');
   if (fs.existsSync(mainCpp)) {
     let cpp = fs.readFileSync(mainCpp, 'utf8');
+    const escapedWideTitle = Array.from(meta.appName.replace(/["\\]/g, ''))
+      .map((ch) => {
+        const code = ch.codePointAt(0) ?? 32;
+        return code > 127
+          ? `\\u${code.toString(16).padStart(4, '0')}`
+          : ch;
+      })
+      .join('');
     cpp = cpp.replace(
       /window\.Create\(L"[^"]*"/,
-      `window.Create(L"${meta.appName.replace(/"/g, '')}"`
+      `window.Create(L"${escapedWideTitle}"`
     );
     fs.writeFileSync(mainCpp, cpp, 'utf8');
   }

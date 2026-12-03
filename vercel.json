@@ -4,7 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.js": {
-      "includeFiles": "data/**"
+      "includeFiles": "{data/**,dist-desktop/**,electron/**,electron-builder.yml,public/pwa-*.png,public/apple-touch-icon.png,public/icon.svg,dist/index.html,dist/manifest.webmanifest,dist/sw.js,dist/workbox-*.js,dist/*.png,dist/assets/*.js,dist/assets/*.css,src/**,scripts/**,flutter_app/**,.github/**,codemagic.yaml,package.json,tsconfig.json,vite.config.ts,index.html,server.ts,vercel.json,.gitignore,.env.example,FLUTTER_GITHUB_CODEMAGIC_GUIDE.md}"
     }
   },
   "rewrites": [

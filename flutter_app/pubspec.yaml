@@ -1,4 +1,4 @@
-name: abu_omar_erp
+name: mahaly_erp
 description: "ابو عمر لإدارة الأعمال — نظام إدارة المخازن والمبيعات والحسابات"
 publish_to: 'none'
 version: 1.1.0+1
@@ -30,9 +30,9 @@ flutter:
     # END WEB ASSETS
 
 msix_config:
-  display_name: Abu Omar ERP
+  display_name: Mahaly Abu Omar ERP
   publisher_display_name: Business ERP
-  identity_name: com.abuomar.erp.desktop
+  identity_name: com.mahaly.erp.desktop
   msix_version: 1.1.0.0
   logo_path: assets/app_icon.png
   capabilities: internetClient,privateNetworkClientServer

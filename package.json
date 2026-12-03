@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
-    "build": "vite build && esbuild src/server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.js",
+    "build": "vite build && esbuild src/server/desktopServer.ts --bundle --platform=node --format=cjs --outfile=dist-desktop/sahl-server.cjs && esbuild src/server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.js",
     "build:desktop": "vite build && esbuild src/server/desktopServer.ts --bundle --platform=node --format=cjs --outfile=dist-desktop/sahl-server.cjs",
     "build:flutter-assets": "vite build && node scripts/prepare-flutter-assets.mjs",
     "desktop:build": "npm run build:desktop && electron-builder",

@@ -61,10 +61,21 @@ if (fs.existsSync(dataDbFile)) {
   fs.copyFileSync(dataDbFile, path.join(flutterWebDir, 'seed-db.json'));
 }
 
+const iconIcoPngFile = path.join(rootDir, 'public', 'pwa-192x192.png');
+
 if (fs.existsSync(iconPngFile)) {
-  const pngBytes = fs.readFileSync(iconPngFile);
-  fs.writeFileSync(path.join(flutterAssetsDir, 'app_icon.png'), pngBytes);
-  fs.writeFileSync(path.join(flutterAssetsDir, 'app_icon.ico'), buildIcoFromPng(pngBytes));
+  fs.writeFileSync(path.join(flutterAssetsDir, 'app_icon.png'), fs.readFileSync(iconPngFile));
+}
+if (fs.existsSync(iconIcoPngFile)) {
+  fs.writeFileSync(
+    path.join(flutterAssetsDir, 'app_icon.ico'),
+    buildIcoFromPng(fs.readFileSync(iconIcoPngFile))
+  );
+} else if (fs.existsSync(iconPngFile)) {
+  fs.writeFileSync(
+    path.join(flutterAssetsDir, 'app_icon.ico'),
+    buildIcoFromPng(fs.readFileSync(iconPngFile))
+  );
 }
 
 let appVersion = '1.1.0';

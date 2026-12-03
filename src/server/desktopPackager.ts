@@ -351,6 +351,7 @@ export function getDesktopArtifactsStatus(rootDir = process.cwd()) {
     isStale,
     canBuildOnDemand: hasSourceForBuild,
     exeInstallerAvailable: hasNsisCompiler(),
+    flutterBundleReady: fs.existsSync(path.join(rootDir, 'flutter_app', 'pubspec.yaml')),
     ready: (distExists && serverExists) || hasSourceForBuild,
   };
 }
@@ -443,9 +444,9 @@ function sanitizeShortcutName(name: string): string {
 function createInstallBat(): string {
   return `@echo off
 setlocal
-title Sahl ERP Desktop Installer
+title Mahaly ERP Desktop Installer
 cd /d "%~dp0"
-echo Starting Sahl Desktop Installer...
+echo Starting Mahaly Desktop Installer...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0_installer\\install.ps1"
 if errorlevel 1 (
   echo.
@@ -465,10 +466,44 @@ endlocal
 `;
 }
 
+function createRunPortableBat(): string {
+  return `@echo off
+setlocal
+title Mahaly ERP Portable
+cd /d "%~dp0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0_installer\\run-portable.ps1"
+if errorlevel 1 (
+  echo.
+  echo Could not start portable mode. Press any key to close.
+  pause >nul
+)
+endlocal
+`;
+}
+
+function createExportPortableBat(): string {
+  return `@echo off
+setlocal
+title Export Program For Another PC
+cd /d "%~dp0"
+if exist "%~dp0_installer\\export-portable.ps1" (
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0_installer\\export-portable.ps1"
+) else (
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0export-portable.ps1"
+)
+if errorlevel 1 (
+  echo.
+  echo Export cancelled or encountered an error. Press any key to close.
+  pause >nul
+)
+endlocal
+`;
+}
+
 function createBuildExeBat(): string {
   return `@echo off
 setlocal
-title Build Sahl Setup EXE (Electron)
+title Build Mahaly Setup EXE (Electron)
 cd /d "%~dp0app"
 echo Installing Electron builder dependencies...
 call npm install --no-audit --no-fund
@@ -605,12 +640,252 @@ if ($AppBrowser) {
     "--user-data-dir=""$BrowserProfile""",
     "--no-first-run",
     "--no-default-browser-check",
-    "--class=SahlERP"
+    "--class=MahalyERP"
   )
   Start-Process -FilePath $AppBrowser -ArgumentList $args | Out-Null
 } else {
   Start-Process $TargetUrl | Out-Null
 }
+`;
+}
+
+function createRunPortablePs1(appDisplayName: string): string {
+  const safeTitle = sanitizeShortcutName(appDisplayName).replace(/"/g, '');
+  return `$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$BaseDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$AppDir = Join-Path $BaseDir "app"
+$DataDir = Join-Path $BaseDir "portable-data"
+$RuntimeDir = Join-Path $BaseDir "runtime"
+$RuntimeNode = Join-Path $RuntimeDir "node.exe"
+$PortFile = Join-Path $DataDir "runtime-url.txt"
+$PidFile = Join-Path $DataDir "server.pid"
+
+New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
+
+$SourceDb = Join-Path $AppDir "data\\sahl-db.json"
+$PortableDb = Join-Path $DataDir "sahl-db.json"
+if ((Test-Path $SourceDb) -and -not (Test-Path $PortableDb)) {
+  Copy-Item -Path $SourceDb -Destination $PortableDb -Force
+}
+
+function Test-ServerAlive([string]$Url) {
+  if ([string]::IsNullOrWhiteSpace($Url)) { return $false }
+  try {
+    $resp = Invoke-RestMethod -Uri "$Url/api/health" -TimeoutSec 2 -ErrorAction Stop
+    return ($resp.ok -eq $true)
+  } catch {
+    return $false
+  }
+}
+
+$TargetUrl = ""
+if (Test-Path $PortFile) {
+  $ExistingUrl = (Get-Content -Path $PortFile -Raw -ErrorAction SilentlyContinue).Trim()
+  if (Test-ServerAlive $ExistingUrl) {
+    $TargetUrl = $ExistingUrl
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($TargetUrl)) {
+  if (Test-Path $PortFile) { Remove-Item -Force $PortFile -ErrorAction SilentlyContinue }
+
+  $NodeExe = $null
+  if (Test-Path $RuntimeNode) {
+    $NodeExe = $RuntimeNode
+  } else {
+    $cmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($cmd) { $NodeExe = $cmd.Source }
+  }
+
+  if (-not $NodeExe) {
+    Write-Host "Preparing portable runtime for first launch..." -ForegroundColor Yellow
+    $Arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+    $NodeVer = "v22.14.0"
+    $NodeZipUrl = "https://nodejs.org/dist/$NodeVer/node-$NodeVer-win-$Arch.zip"
+    $TempZip = Join-Path $env:TEMP "sahl-node-runtime.zip"
+    $TempExtract = Join-Path $env:TEMP "sahl-node-extract"
+    try {
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      Invoke-WebRequest -Uri $NodeZipUrl -OutFile $TempZip -UseBasicParsing
+      if (Test-Path $TempExtract) { Remove-Item -Recurse -Force $TempExtract }
+      Expand-Archive -Path $TempZip -DestinationPath $TempExtract -Force
+      $ExtractedNode = Get-ChildItem -Path $TempExtract -Filter "node.exe" -Recurse | Select-Object -First 1
+      if ($ExtractedNode) {
+        Copy-Item -Path $ExtractedNode.FullName -Destination $RuntimeNode -Force
+        $NodeExe = $RuntimeNode
+      }
+      Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
+      Remove-Item -Recurse -Force $TempExtract -ErrorAction SilentlyContinue
+    } catch {
+      Add-Type -AssemblyName PresentationFramework
+      [System.Windows.MessageBox]::Show(
+        "تعذر العثور على بيئة التشغيل أو تنزيلها. تأكد من اتصال الإنترنت لأول تشغيل أو استخدم نسخة مصدرة من جهاز آخر.",
+        "${safeTitle}",
+        "OK",
+        "Error"
+      ) | Out-Null
+      exit 1
+    }
+  }
+
+  $env:SAHL_DATA_DIR = $DataDir
+  $env:SAHL_DIST_DIR = (Join-Path $AppDir "dist")
+  $env:SAHL_PORT_FILE = $PortFile
+  $env:PORT = "43125"
+
+  $ServerScript = Join-Path $AppDir "sahl-server.cjs"
+  $proc = Start-Process -FilePath $NodeExe -ArgumentList """$ServerScript""" -WorkingDirectory $AppDir -WindowStyle Hidden -PassThru
+  Set-Content -Path $PidFile -Value $proc.Id -Encoding ASCII
+
+  for ($i = 0; $i < 50; $i++) {
+    Start-Sleep -Milliseconds 150
+    if (Test-Path $PortFile) {
+      $Candidate = (Get-Content -Path $PortFile -Raw -ErrorAction SilentlyContinue).Trim()
+      if (Test-ServerAlive $Candidate) {
+        $TargetUrl = $Candidate
+        break
+      }
+    }
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($TargetUrl)) {
+  Add-Type -AssemblyName PresentationFramework
+  [System.Windows.MessageBox]::Show(
+    "تعذر بدء تشغيل النسخة المحمولة.",
+    "${safeTitle}",
+    "OK",
+    "Error"
+  ) | Out-Null
+  exit 1
+}
+
+$BrowserProfile = Join-Path $BaseDir "portable-browser-profile"
+New-Item -ItemType Directory -Force -Path $BrowserProfile | Out-Null
+
+$BrowserCandidates = @(
+  "$env:ProgramFiles(x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe",
+  "$env:LOCALAPPDATA\\Microsoft\\Edge\\Application\\msedge.exe",
+  "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe",
+  "$env:ProgramFiles(x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe"
+)
+
+$AppBrowser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($AppBrowser) {
+  $args = @(
+    "--app=$TargetUrl",
+    "--user-data-dir=""$BrowserProfile""",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--class=MahalyERP"
+  )
+  Start-Process -FilePath $AppBrowser -ArgumentList $args | Out-Null
+} else {
+  Start-Process $TargetUrl | Out-Null
+}
+`;
+}
+
+function createExportPortablePs1(appDisplayName: string): string {
+  const safeTitle = sanitizeShortcutName(appDisplayName).replace(/"/g, '');
+  return `$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName PresentationFramework
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ((Split-Path -Leaf $ScriptDir) -eq "_installer") {
+  $BaseDir = Split-Path -Parent $ScriptDir
+} else {
+  $BaseDir = $ScriptDir
+}
+
+$AppDir = Join-Path $BaseDir "app"
+$DataFile = Join-Path $BaseDir "data\\sahl-db.json"
+if (-not (Test-Path $DataFile)) {
+  $PortableData = Join-Path $BaseDir "portable-data\\sahl-db.json"
+  if (Test-Path $PortableData) { $DataFile = $PortableData }
+}
+if (-not (Test-Path $DataFile)) {
+  $SeedData = Join-Path $AppDir "data\\sahl-db.json"
+  if (Test-Path $SeedData) { $DataFile = $SeedData }
+}
+
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = "اختر المجلد أو الفلاشة لنقل البرنامج ببياناته إلى جهاز آخر"
+$dialog.ShowNewFolderButton = $true
+if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+  exit 0
+}
+
+$ExportRoot = Join-Path $dialog.SelectedPath "Mahaly-Portable-Installer"
+$ExportAppDir = Join-Path $ExportRoot "app"
+$ExportInstallerDir = Join-Path $ExportRoot "_installer"
+$ExportRuntimeDir = Join-Path $ExportRoot "runtime"
+
+New-Item -ItemType Directory -Force -Path $ExportRoot | Out-Null
+New-Item -ItemType Directory -Force -Path $ExportAppDir | Out-Null
+New-Item -ItemType Directory -Force -Path $ExportInstallerDir | Out-Null
+New-Item -ItemType Directory -Force -Path $ExportRuntimeDir | Out-Null
+
+Copy-Item -Path (Join-Path $AppDir "dist") -Destination (Join-Path $ExportAppDir "dist") -Recurse -Force
+Copy-Item -Path (Join-Path $AppDir "sahl-server.cjs") -Destination (Join-Path $ExportAppDir "sahl-server.cjs") -Force
+if (Test-Path (Join-Path $AppDir "mahaly.ico")) {
+  Copy-Item -Path (Join-Path $AppDir "mahaly.ico") -Destination (Join-Path $ExportAppDir "mahaly.ico") -Force
+}
+if (Test-Path (Join-Path $AppDir "package.json")) {
+  Copy-Item -Path (Join-Path $AppDir "package.json") -Destination (Join-Path $ExportAppDir "package.json") -Force
+}
+if (Test-Path (Join-Path $AppDir "electron")) {
+  Copy-Item -Path (Join-Path $AppDir "electron") -Destination (Join-Path $ExportAppDir "electron") -Recurse -Force
+}
+if (Test-Path (Join-Path $AppDir "electron-builder.yml")) {
+  Copy-Item -Path (Join-Path $AppDir "electron-builder.yml") -Destination (Join-Path $ExportAppDir "electron-builder.yml") -Force
+}
+
+if (Test-Path $DataFile) {
+  $ExportDataDir = Join-Path $ExportAppDir "data"
+  New-Item -ItemType Directory -Force -Path $ExportDataDir | Out-Null
+  Copy-Item -Path $DataFile -Destination (Join-Path $ExportDataDir "sahl-db.json") -Force
+}
+
+$InstallerSourceDir = Join-Path $BaseDir "_installer"
+if (-not (Test-Path $InstallerSourceDir)) { $InstallerSourceDir = $BaseDir }
+foreach ($name in @("install.ps1", "launch.ps1", "Launch-Mahaly.vbs", "uninstall.ps1", "Uninstall-Mahaly.bat", "run-portable.ps1", "export-portable.ps1")) {
+  $cand = Join-Path $InstallerSourceDir $name
+  if (Test-Path $cand) {
+    Copy-Item -Path $cand -Destination (Join-Path $ExportInstallerDir $name) -Force
+  }
+}
+
+foreach ($rootBat in @("Install-Mahaly-Windows.bat", "Run-Portable.bat", "Export-To-Another-PC.bat", "README.txt")) {
+  $cand = Join-Path $BaseDir $rootBat
+  if (Test-Path $cand) {
+    Copy-Item -Path $cand -Destination (Join-Path $ExportRoot $rootBat) -Force
+  }
+}
+
+$LocalRuntime = Join-Path $BaseDir "runtime\\node.exe"
+if (Test-Path $LocalRuntime) {
+  Copy-Item -Path $LocalRuntime -Destination (Join-Path $ExportRuntimeDir "node.exe") -Force
+} else {
+  $sysNode = Get-Command node -ErrorAction SilentlyContinue
+  if ($sysNode -and (Test-Path $sysNode.Source)) {
+    Copy-Item -Path $sysNode.Source -Destination (Join-Path $ExportRuntimeDir "node.exe") -Force
+  }
+}
+
+[System.Windows.MessageBox]::Show(
+  "تم تجهيز نسخة البرنامج الكاملة بالبيانات ومحرك التشغيل في:" + [Environment]::NewLine + "$ExportRoot" + [Environment]::NewLine + [Environment]::NewLine + "يمكنك نسخ هذا المجلد إلى أي جهاز كمبيوتر آخر وتشغيل Install-Mahaly-Windows.bat أو Run-Portable.bat مباشرة بدون إنترنت.",
+  "${safeTitle}",
+  "OK",
+  "Information"
+) | Out-Null
+Start-Process explorer.exe """$ExportRoot"""
 `;
 }
 
@@ -691,13 +966,13 @@ if (Test-Path $PidFile) {
 
 try {
   $runningServers = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -and ($_.CommandLine -like "*sahl-server.cjs*" -or $_.CommandLine -like "*SahlERP*")
+    $_.CommandLine -and ($_.CommandLine -like "*sahl-server.cjs*" -or $_.CommandLine -like "*MahalyERP*" -or $_.CommandLine -like "*SahlERP*")
   }
   foreach ($proc in $runningServers) {
     Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
   }
   $runningBrowsers = Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -and ($_.CommandLine -like "*SahlERP*browser-profile*" -or $_.CommandLine -like "*--class=SahlERP*")
+    $_.CommandLine -and ($_.CommandLine -like "*MahalyERP*browser-profile*" -or $_.CommandLine -like "*--class=MahalyERP*" -or $_.CommandLine -like "*SahlERP*browser-profile*" -or $_.CommandLine -like "*--class=SahlERP*")
   }
   foreach ($bproc in $runningBrowsers) {
     Stop-Process -Id $bproc.ProcessId -Force -ErrorAction SilentlyContinue
@@ -723,7 +998,7 @@ $AppName = "${safeDisplayName.replace(/"/g, '')}"
 $AppVersion = "1.1.0"
 $SourceRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $SourceAppDir = Join-Path $SourceRoot "app"
-$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\\SahlERP"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\\MahalyERP"
 $TargetAppDir = Join-Path $InstallDir "app"
 $TargetDataDir = Join-Path $InstallDir "data"
 $TargetRuntimeDir = Join-Path $InstallDir "runtime"
@@ -746,13 +1021,13 @@ if (Test-Path $PidFile) {
 }
 try {
   $runningServers = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -and ($_.CommandLine -like "*sahl-server.cjs*" -or $_.CommandLine -like "*SahlERP*")
+    $_.CommandLine -and ($_.CommandLine -like "*sahl-server.cjs*" -or $_.CommandLine -like "*MahalyERP*" -or $_.CommandLine -like "*SahlERP*")
   }
   foreach ($proc in $runningServers) {
     Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
   }
   $runningBrowsers = Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -and ($_.CommandLine -like "*SahlERP*browser-profile*" -or $_.CommandLine -like "*--class=SahlERP*")
+    $_.CommandLine -and ($_.CommandLine -like "*MahalyERP*browser-profile*" -or $_.CommandLine -like "*--class=MahalyERP*" -or $_.CommandLine -like "*SahlERP*browser-profile*" -or $_.CommandLine -like "*--class=SahlERP*")
   }
   foreach ($bproc in $runningBrowsers) {
     Stop-Process -Id $bproc.ProcessId -Force -ErrorAction SilentlyContinue
@@ -782,7 +1057,9 @@ foreach ($cacheSub in @("Default\\Service Worker", "Default\\Cache", "Default\\C
 }
 Copy-Item -Path (Join-Path $SourceAppDir "dist") -Destination (Join-Path $TargetAppDir "dist") -Recurse -Force
 Copy-Item -Path (Join-Path $SourceAppDir "sahl-server.cjs") -Destination (Join-Path $TargetAppDir "sahl-server.cjs") -Force
-Copy-Item -Path (Join-Path $SourceAppDir "sahl.ico") -Destination (Join-Path $TargetAppDir "sahl.ico") -Force
+if (Test-Path (Join-Path $SourceAppDir "mahaly.ico")) {
+  Copy-Item -Path (Join-Path $SourceAppDir "mahaly.ico") -Destination (Join-Path $TargetAppDir "mahaly.ico") -Force
+}
 if (Test-Path (Join-Path $SourceAppDir "electron")) {
   Copy-Item -Path (Join-Path $SourceAppDir "electron") -Destination (Join-Path $TargetAppDir "electron") -Recurse -Force
 }
@@ -793,7 +1070,8 @@ if (Test-Path (Join-Path $SourceAppDir "electron-builder.yml")) {
   Copy-Item -Path (Join-Path $SourceAppDir "electron-builder.yml") -Destination (Join-Path $TargetAppDir "electron-builder.yml") -Force
 }
 
-$SourceDb = Join-Path $SourceAppDir "data\\sahl-db.json"
+$SourcePortableDb = Join-Path $SourceRoot "portable-data\\sahl-db.json"
+$SourceDb = if (Test-Path $SourcePortableDb) { $SourcePortableDb } else { Join-Path $SourceAppDir "data\\sahl-db.json" }
 $TargetDb = Join-Path $TargetDataDir "sahl-db.json"
 if (Test-Path $SourceDb) {
   if (-not (Test-Path $TargetDb)) {
@@ -805,6 +1083,10 @@ if (Test-Path $SourceDb) {
 
 Write-Host "[3/5] Checking local Node.js runtime..." -ForegroundColor Yellow
 $RuntimeNode = Join-Path $TargetRuntimeDir "node.exe"
+$SourceRuntimeNode = Join-Path $SourceRoot "runtime\\node.exe"
+if ((Test-Path $SourceRuntimeNode) -and -not (Test-Path $RuntimeNode)) {
+  Copy-Item -Path $SourceRuntimeNode -Destination $RuntimeNode -Force
+}
 $SystemNode = Get-Command node -ErrorAction SilentlyContinue
 if (-not (Test-Path $RuntimeNode) -and -not $SystemNode) {
   $Arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
@@ -836,19 +1118,29 @@ if (-not (Test-Path $RuntimeNode) -and -not $SystemNode) {
 }
 
 Write-Host "[4/5] Installing launcher & Windows shortcuts..." -ForegroundColor Yellow
+$TargetInstallerDir = Join-Path $InstallDir "_installer"
+New-Item -ItemType Directory -Force -Path $TargetInstallerDir | Out-Null
+Copy-Item -Path (Join-Path $SourceRoot "_installer\\*") -Destination $TargetInstallerDir -Recurse -Force
 Copy-Item -Path (Join-Path $SourceRoot "_installer\\launch.ps1") -Destination (Join-Path $InstallDir "launch.ps1") -Force
-Copy-Item -Path (Join-Path $SourceRoot "_installer\\Launch-Sahl.vbs") -Destination (Join-Path $InstallDir "Launch-Sahl.vbs") -Force
+Copy-Item -Path (Join-Path $SourceRoot "_installer\\Launch-Mahaly.vbs") -Destination (Join-Path $InstallDir "Launch-Mahaly.vbs") -Force
 Copy-Item -Path (Join-Path $SourceRoot "_installer\\uninstall.ps1") -Destination (Join-Path $InstallDir "uninstall.ps1") -Force
-Copy-Item -Path (Join-Path $SourceRoot "_installer\\Uninstall-Sahl.bat") -Destination (Join-Path $InstallDir "Uninstall-Sahl.bat") -Force
+Copy-Item -Path (Join-Path $SourceRoot "_installer\\Uninstall-Mahaly.bat") -Destination (Join-Path $InstallDir "Uninstall-Mahaly.bat") -Force
+foreach ($rootFile in @("Install-Mahaly-Windows.bat", "Run-Portable.bat", "Export-To-Another-PC.bat", "README.txt")) {
+  $rfPath = Join-Path $SourceRoot $rootFile
+  if (Test-Path $rfPath) {
+    Copy-Item -Path $rfPath -Destination (Join-Path $InstallDir $rootFile) -Force
+  }
+}
 
 $WshShell = New-Object -ComObject WScript.Shell
 $DesktopDir = [Environment]::GetFolderPath("Desktop")
 $StartMenuBase = Join-Path ([Environment]::GetFolderPath("Programs")) $AppName
 New-Item -ItemType Directory -Force -Path $StartMenuBase | Out-Null
 
-$IconPath = Join-Path $TargetAppDir "sahl.ico"
-$VbsPath = Join-Path $InstallDir "Launch-Sahl.vbs"
-$UninstallBat = Join-Path $InstallDir "Uninstall-Sahl.bat"
+$IconPath = Join-Path $TargetAppDir "mahaly.ico"
+$VbsPath = Join-Path $InstallDir "Launch-Mahaly.vbs"
+$UninstallBat = Join-Path $InstallDir "Uninstall-Mahaly.bat"
+$ExportBat = Join-Path $InstallDir "Export-To-Another-PC.bat"
 
 $DesktopShortcut = $WshShell.CreateShortcut((Join-Path $DesktopDir "$AppName.lnk"))
 $DesktopShortcut.TargetPath = "$env:SystemRoot\\System32\\wscript.exe"
@@ -866,6 +1158,13 @@ $StartShortcut.IconLocation = "$IconPath,0"
 $StartShortcut.Description = $AppName
 $StartShortcut.Save()
 
+$ExportShortcut = $WshShell.CreateShortcut((Join-Path $StartMenuBase "نقل $AppName لجهاز آخر.lnk"))
+$ExportShortcut.TargetPath = $ExportBat
+$ExportShortcut.WorkingDirectory = $InstallDir
+$ExportShortcut.IconLocation = "$IconPath,0"
+$ExportShortcut.Description = "تجهيز نسخة محمولة ببياناتك للنقل لأي كمبيوتر آخر"
+$ExportShortcut.Save()
+
 $UninstallShortcut = $WshShell.CreateShortcut((Join-Path $StartMenuBase "Uninstall $AppName.lnk"))
 $UninstallShortcut.TargetPath = $UninstallBat
 $UninstallShortcut.WorkingDirectory = $InstallDir
@@ -873,7 +1172,7 @@ $UninstallShortcut.IconLocation = "$IconPath,0"
 $UninstallShortcut.Save()
 
 Write-Host "[5/5] Registering in Windows Installed Apps..." -ForegroundColor Yellow
-$RegPath = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP"
+$RegPath = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP"
 New-Item -Path $RegPath -Force | Out-Null
 Set-ItemProperty -Path $RegPath -Name "DisplayName" -Value $AppName
 Set-ItemProperty -Path $RegPath -Name "DisplayVersion" -Value $AppVersion
@@ -894,7 +1193,7 @@ function createUninstallPs1(appDisplayName: string): string {
   return `$ErrorActionPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $AppName = "${safeDisplayName.replace(/"/g, '')}"
-$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\\SahlERP"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\\MahalyERP"
 
 Add-Type -AssemblyName PresentationFramework
 $confirm = [System.Windows.MessageBox]::Show(
@@ -919,7 +1218,7 @@ Remove-Item -Force (Join-Path $DesktopDir "$AppName.lnk") -ErrorAction SilentlyC
 $StartMenuBase = Join-Path ([Environment]::GetFolderPath("Programs")) $AppName
 Remove-Item -Recurse -Force $StartMenuBase -ErrorAction SilentlyContinue
 
-Remove-Item -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" -Recurse -Force -ErrorAction SilentlyContinue
 
 $Cmd = "timeout /t 2 /nobreak >nul & rmdir /s /q ""$InstallDir"""
 Start-Process -FilePath "cmd.exe" -ArgumentList "/c $Cmd" -WindowStyle Hidden
@@ -930,7 +1229,7 @@ function createElectronPackageJson(appDisplayName: string): string {
   const safeDisplayName = sanitizeShortcutName(appDisplayName);
   return JSON.stringify(
     {
-      name: 'sahl-erp-desktop',
+      name: 'mahaly-erp-desktop',
       version: '1.1.0',
       private: true,
       description: safeDisplayName,
@@ -954,12 +1253,18 @@ function createReadmeTxt(appDisplayName: string): string {
 ${appDisplayName} - نسخة سطح المكتب الكاملة للكمبيوتر (Windows)
 ====================================================================
 
-طريقة التثبيت على جهازك (خطوة واحدة):
-1. تأكد من فك ضغط هذا الملف بالكامل (Extract All) داخل أي مجلد.
-2. اضغط مرتين على الملف:
-   Install-Sahl-Windows.bat
-3. سيتولى المعالج تثبيت البرنامج تلقائياً في جهازك، وإنشاء أيقونة على سطح المكتب
-   وقائمة ابدأ، وإضافته في قائمة البرامج المثبتة في ويندوز، وتشغيله في نافذة مستقلة.
+1) التثبيت على الكمبيوتر (مثل أي برنامج ويندوز):
+   - فك ضغط هذا الملف بالكامل (Extract All) داخل أي مجلد.
+   - اضغط مرتين على: Install-Mahaly-Windows.bat
+   - ستظهر أيقونة البرنامج على سطح المكتب وفي قائمة ابدأ وفي البرامج المثبتة.
+
+2) التشغيل المحمول مباشرة من الفلاشة أو أي مجلد بدون تثبيت:
+   - اضغط مرتين على: Run-Portable.bat
+
+3) نقل البرنامج ببياناتك من جهاز إلى آخر (بدون إنترنت على الجهاز الجديد):
+   - بعد التثبيت الأول، افتح من قائمة ابدأ اختصار "نقل ${appDisplayName} لجهاز آخر"
+     أو شغّل ملف Export-To-Another-PC.bat لاختيار الفلاشة وسيتم نسخ البرنامج
+     مع قاعدة بياناتك الحالية ومحرك التشغيل ليعمل ويثبت على أي كمبيوتر آخر فوراً.
 `;
 }
 
@@ -986,8 +1291,8 @@ SetCompressor /SOLID zlib
 
 Name "${safeName}"
 OutFile "${opts.outExePath}"
-InstallDir "$LOCALAPPDATA\\Programs\\SahlERP"
-InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "InstallLocation"
+InstallDir "$LOCALAPPDATA\\Programs\\MahalyERP"
+InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "InstallLocation"
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
@@ -1003,7 +1308,7 @@ VIAddVersionKey /LANG=1033 "ProductVersion" "1.1.0.0"
 ${installIcon ? `!define MUI_ICON "${installIcon}"` : ''}
 ${uninstallIcon ? `!define MUI_UNICON "${uninstallIcon}"` : ''}
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_FUNCTION "LaunchSahlOnFinish"
+!define MUI_FINISHPAGE_RUN_FUNCTION "LaunchMahalyOnFinish"
 !define MUI_FINISHPAGE_RUN_TEXT "تشغيل ${safeName} الآن"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -1016,8 +1321,8 @@ ${uninstallIcon ? `!define MUI_UNICON "${uninstallIcon}"` : ''}
 
 !insertmacro MUI_LANGUAGE "Arabic"
 
-Function LaunchSahlOnFinish
-  ExecShell "open" "$SYSDIR\\wscript.exe" '"$INSTDIR\\Launch-Sahl.vbs"'
+Function LaunchMahalyOnFinish
+  ExecShell "open" "$SYSDIR\\wscript.exe" '"$INSTDIR\\Launch-Mahaly.vbs"'
 FunctionEnd
 
 Section "Install"
@@ -1045,7 +1350,7 @@ Section "Install"
   ; Install launcher files
   SetOutPath "$INSTDIR"
   File "${path.join(opts.stageDir, 'launch.ps1')}"
-  File "${path.join(opts.stageDir, 'Launch-Sahl.vbs')}"
+  File "${path.join(opts.stageDir, 'Launch-Mahaly.vbs')}"
 
   ; Clean old frontend dist, server bundle, and browser SW/HTTP cache before copying updated assets
   RMDir /r "$INSTDIR\\app\\dist"
@@ -1075,20 +1380,20 @@ ${
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
 
   SetOutPath "$INSTDIR"
-  CreateShortCut "$DESKTOP\\${safeName}.lnk" "$SYSDIR\\wscript.exe" '"$INSTDIR\\Launch-Sahl.vbs"' "$INSTDIR\\app\\sahl.ico" 0
+  CreateShortCut "$DESKTOP\\${safeName}.lnk" "$SYSDIR\\wscript.exe" '"$INSTDIR\\Launch-Mahaly.vbs"' "$INSTDIR\\app\\mahaly.ico" 0
   CreateDirectory "$SMPROGRAMS\\${safeName}"
-  CreateShortCut "$SMPROGRAMS\\${safeName}\\${safeName}.lnk" "$SYSDIR\\wscript.exe" '"$INSTDIR\\Launch-Sahl.vbs"' "$INSTDIR\\app\\sahl.ico" 0
-  CreateShortCut "$SMPROGRAMS\\${safeName}\\إلغاء تثبيت ${safeName}.lnk" "$INSTDIR\\Uninstall.exe" "" "${uninstallIcon ? '$INSTDIR\\Uninstall.exe' : '$INSTDIR\\app\\sahl.ico'}" 0
+  CreateShortCut "$SMPROGRAMS\\${safeName}\\${safeName}.lnk" "$SYSDIR\\wscript.exe" '"$INSTDIR\\Launch-Mahaly.vbs"' "$INSTDIR\\app\\mahaly.ico" 0
+  CreateShortCut "$SMPROGRAMS\\${safeName}\\إلغاء تثبيت ${safeName}.lnk" "$INSTDIR\\Uninstall.exe" "" "${uninstallIcon ? '$INSTDIR\\Uninstall.exe' : '$INSTDIR\\app\\mahaly.ico'}" 0
 
   ; Register in Windows Installed Apps (Programs & Features)
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "DisplayName" "${safeName}"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "DisplayVersion" "1.1.0"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "Publisher" "${safeName}"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "DisplayIcon" "$INSTDIR\\app\\sahl.ico"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "UninstallString" '"$INSTDIR\\Uninstall.exe"'
-  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "NoModify" 1
-  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP" "NoRepair" 1
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "DisplayName" "${safeName}"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "DisplayVersion" "1.1.0"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "Publisher" "${safeName}"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "DisplayIcon" "$INSTDIR\\app\\mahaly.ico"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "UninstallString" '"$INSTDIR\\Uninstall.exe"'
+  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "NoModify" 1
+  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP" "NoRepair" 1
 SectionEnd
 
 Section "Uninstall"
@@ -1100,14 +1405,14 @@ Section "Uninstall"
 
   Delete "$DESKTOP\\${safeName}.lnk"
   RMDir /r "$SMPROGRAMS\\${safeName}"
-  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SahlERP"
+  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MahalyERP"
 
   RMDir /r "$INSTDIR\\app"
   RMDir /r "$INSTDIR\\runtime"
   RMDir /r "$INSTDIR\\_setup"
   RMDir /r "$INSTDIR\\browser-profile"
   Delete "$INSTDIR\\launch.ps1"
-  Delete "$INSTDIR\\Launch-Sahl.vbs"
+  Delete "$INSTDIR\\Launch-Mahaly.vbs"
   Delete "$INSTDIR\\Uninstall.exe"
 
   MessageBox MB_ICONQUESTION|MB_YESNO "هل تريد حذف قاعدة البيانات المحلية المحفوظة أيضاً؟ (اختر لا للاحتفاظ ببياناتك)" IDNO skip_data_delete
@@ -1155,7 +1460,7 @@ export async function buildWindowsSetupExe(options: {
     fs.writeFileSync(path.join(setupDir, 'ensure-runtime.ps1'), withBomCrlf(createEnsureRuntimePs1()));
     fs.writeFileSync(path.join(setupDir, 'stop-server.ps1'), withBomCrlf(createStopServerPs1()));
     fs.writeFileSync(path.join(tmpDir, 'launch.ps1'), withBomCrlf(createLaunchPs1(appName)));
-    fs.writeFileSync(path.join(tmpDir, 'Launch-Sahl.vbs'), toCrlfAscii(createLaunchVbs()));
+    fs.writeFileSync(path.join(tmpDir, 'Launch-Mahaly.vbs'), toCrlfAscii(createLaunchVbs()));
 
     const { pngBuffer, icoBuffer } = resolveLogoAssets(
       options.db,
@@ -1168,7 +1473,7 @@ export async function buildWindowsSetupExe(options: {
     patchDistBranding(stagedDistDir, options.db.settings, pngBuffer);
     fs.copyFileSync(serverBundlePath, path.join(appDir, 'sahl-server.cjs'));
 
-    const appIcoPath = path.join(appDir, 'sahl.ico');
+    const appIcoPath = path.join(appDir, 'mahaly.ico');
     if (icoBuffer) {
       fs.writeFileSync(appIcoPath, icoBuffer);
     } else if (fs.existsSync(NSIS_INSTALL_ICON)) {
@@ -1250,15 +1555,19 @@ export async function buildWindowsInstallerZip(options: {
 
   const zip = new JSZip();
 
-  zip.file('Install-Sahl-Windows.bat', toCrlfAscii(createInstallBat()));
+  zip.file('Install-Mahaly-Windows.bat', toCrlfAscii(createInstallBat()));
+  zip.file('Run-Portable.bat', toCrlfAscii(createRunPortableBat()));
+  zip.file('Export-To-Another-PC.bat', toCrlfAscii(createExportPortableBat()));
   zip.file('Build-Setup-EXE.bat', toCrlfAscii(createBuildExeBat()));
   zip.file('README.txt', withBomCrlf(createReadmeTxt(appName)));
 
   zip.file('_installer/install.ps1', withBomCrlf(createInstallPs1(appName)));
   zip.file('_installer/launch.ps1', withBomCrlf(createLaunchPs1(appName)));
-  zip.file('_installer/Launch-Sahl.vbs', toCrlfAscii(createLaunchVbs()));
+  zip.file('_installer/run-portable.ps1', withBomCrlf(createRunPortablePs1(appName)));
+  zip.file('_installer/export-portable.ps1', withBomCrlf(createExportPortablePs1(appName)));
+  zip.file('_installer/Launch-Mahaly.vbs', toCrlfAscii(createLaunchVbs()));
   zip.file('_installer/uninstall.ps1', withBomCrlf(createUninstallPs1(appName)));
-  zip.file('_installer/Uninstall-Sahl.bat', toCrlfAscii(createUninstallBat()));
+  zip.file('_installer/Uninstall-Mahaly.bat', toCrlfAscii(createUninstallBat()));
 
   addDirectoryToZip(zip, distDir, 'app/dist', ['app/dist/assets/aistudio']);
   if (pngBuffer) {
@@ -1279,7 +1588,7 @@ export async function buildWindowsInstallerZip(options: {
   zip.file('app/sahl-server.cjs', fs.readFileSync(serverBundlePath));
 
   if (icoBuffer) {
-    zip.file('app/sahl.ico', icoBuffer);
+    zip.file('app/mahaly.ico', icoBuffer);
   }
 
   if (fs.existsSync(electronMainPath)) {
@@ -1310,3 +1619,80 @@ export async function buildWindowsInstallerZip(options: {
     asciiFilename: asciiZipFilename,
   };
 }
+
+export async function buildFlutterProjectBundleZip(options: {
+  db: SahlDatabase;
+  includeCurrentData?: boolean;
+  rootDir?: string;
+}): Promise<{ buffer: Buffer; filename: string; asciiFilename: string }> {
+  const rootDir = options.rootDir || process.cwd();
+  const pubspecPath = path.join(rootDir, 'flutter_app', 'pubspec.yaml');
+  if (!fs.existsSync(pubspecPath)) {
+    throw new Error('ملفات مشروع Flutter غير متوفرة في بيئة التشغيل الحالية.');
+  }
+
+  const zip = new JSZip();
+  const rootFiles = [
+    'package.json',
+    'bun.lock',
+    'tsconfig.json',
+    'vite.config.ts',
+    'index.html',
+    'server.ts',
+    'vercel.json',
+    'electron-builder.yml',
+    'codemagic.yaml',
+    '.gitignore',
+    '.env.example',
+    'FLUTTER_GITHUB_CODEMAGIC_GUIDE.md',
+  ];
+
+  for (const relFile of rootFiles) {
+    const absPath = path.join(rootDir, relFile);
+    if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
+      zip.file(relFile, fs.readFileSync(absPath));
+    }
+  }
+
+  addDirectoryToZip(zip, path.join(rootDir, '.github'), '.github');
+  addDirectoryToZip(zip, path.join(rootDir, 'src'), 'src');
+  addDirectoryToZip(zip, path.join(rootDir, 'scripts'), 'scripts');
+  addDirectoryToZip(zip, path.join(rootDir, 'electron'), 'electron');
+  addDirectoryToZip(zip, path.join(rootDir, 'public'), 'public', ['public/assets/aistudio']);
+  addDirectoryToZip(zip, path.join(rootDir, 'flutter_app'), 'flutter_app', [
+    'flutter_app/build',
+    'flutter_app/Output',
+    'flutter_app/.dart_tool',
+  ]);
+
+  if (options.includeCurrentData !== false) {
+    const dbJson = JSON.stringify(options.db, null, 2);
+    zip.file('data/sahl-db.json', dbJson);
+    zip.file('flutter_app/assets/web/seed-db.json', dbJson);
+  } else {
+    const defaultDbPath = path.join(rootDir, 'data', 'sahl-db.json');
+    if (fs.existsSync(defaultDbPath)) {
+      zip.file('data/sahl-db.json', fs.readFileSync(defaultDbPath));
+    }
+  }
+
+  const buffer = await zip.generateAsync({
+    type: 'nodebuffer',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+    platform: 'UNIX',
+  });
+
+  const safeSlug =
+    resolveAppBranding(options.db.settings)
+      .appShortName.replace(/[^a-zA-Z0-9_-]+/g, '')
+      .trim() || 'AbuOmarERP';
+  const asciiFilename = `${safeSlug}_Flutter_GitHub_Codemagic.zip`;
+
+  return {
+    buffer,
+    filename: asciiFilename,
+    asciiFilename,
+  };
+}
+

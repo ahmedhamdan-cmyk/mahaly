@@ -148,7 +148,7 @@ export function getInstallerFilenames(settings?: Partial<AppSettings> | null) {
     .replace(/[^\x20-\x7E]/g, '')
     .trim()
     .replace(/\s+/g, '-');
-  const asciiBase = asciiSafe || 'Sahl';
+  const asciiBase = asciiSafe || 'Mahaly';
 
   return {
     base,

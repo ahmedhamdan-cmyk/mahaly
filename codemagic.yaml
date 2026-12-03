@@ -22,13 +22,13 @@ workflows:
     scripts:
       - name: Install Node dependencies and build Flutter web bundle
         script: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run build:flutter-assets
       - name: Generate Windows runner & install Flutter packages
         script: |
           cd flutter_app
           flutter config --enable-windows-desktop
-          flutter create --platforms=windows --org com.abuomar.erp --project-name abu_omar_erp .
+          flutter create --platforms=windows --org com.mahaly.erp --project-name mahaly_erp .
           cd ..
           node scripts/configure-flutter-platforms.mjs
           cd flutter_app
@@ -71,13 +71,13 @@ workflows:
     scripts:
       - name: Install Node dependencies and build Flutter web bundle
         script: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run build:flutter-assets
       - name: Generate macOS runner & build release
         script: |
           cd flutter_app
           flutter config --enable-macos-desktop
-          flutter create --platforms=macos --org com.abuomar.erp --project-name abu_omar_erp .
+          flutter create --platforms=macos --org com.mahaly.erp --project-name mahaly_erp .
           cd ..
           node scripts/configure-flutter-platforms.mjs
           cd flutter_app
@@ -103,12 +103,12 @@ workflows:
     scripts:
       - name: Install Node dependencies and build Flutter web bundle
         script: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run build:flutter-assets
       - name: Generate Android runner & build APK/AAB
         script: |
           cd flutter_app
-          flutter create --platforms=android --org com.abuomar.erp --project-name abu_omar_erp .
+          flutter create --platforms=android --org com.mahaly.erp --project-name mahaly_erp .
           cd ..
           node scripts/configure-flutter-platforms.mjs
           cd flutter_app

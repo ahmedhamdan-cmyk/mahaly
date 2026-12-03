@@ -2,7 +2,7 @@
   #define AppVersion "1.1.0"
 #endif
 #ifndef AppName
-  #define AppName "Abu Omar Business ERP"
+  #define AppName "Mahaly Abu Omar ERP"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\build\windows\x64\runner\Release"
@@ -16,13 +16,13 @@ AppId={{8F3B4D20-9C1E-47A2-B7F4-5E22D1A90411}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Business ERP
-DefaultDirName={autopf}\AbuOmarERP
+DefaultDirName={autopf}\MahalyERP
 DefaultGroupName={#AppName}
 AllowNoIcons=yes
 OutputDir={#OutputDirPath}
-OutputBaseFilename=AbuOmarERP_Setup_{#AppVersion}
+OutputBaseFilename=Mahaly_Win64_Setup_{#AppVersion}
 SetupIconFile=..\assets\app_icon.ico
-UninstallDisplayIcon={app}\abu_omar_erp.exe
+UninstallDisplayIcon={app}\mahaly_erp.exe
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
@@ -43,9 +43,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\abu_omar_erp.exe"
+Name: "{group}\{#AppName}"; Filename: "{app}\mahaly_erp.exe"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\abu_omar_erp.exe"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\mahaly_erp.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\abu_omar_erp.exe"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\mahaly_erp.exe"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
