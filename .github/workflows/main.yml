@@ -1,0 +1,162 @@
+name: Build Windows x64 & Android
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "20"
+  APP_ORG: com.abuomar.erp
+  APP_PROJECT: abu_omar_erp
+
+jobs:
+  # ───────────────────────── Windows x64 ─────────────────────────
+  build-windows:
+    name: Windows x64 (Setup .exe + Portable .zip)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # المشروع فيه bun.lock بس (مفيش package-lock.json) فبنستخدم npm install مش npm ci
+      - name: Install deps & build web bundle
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+          npm run build:flutter-assets
+
+      - name: Generate Windows runner
+        shell: pwsh
+        run: |
+          cd flutter_app
+          flutter config --enable-windows-desktop
+          flutter create --platforms=windows --org $env:APP_ORG --project-name $env:APP_PROJECT .
+          cd ..
+          node scripts/configure-flutter-platforms.mjs
+          cd flutter_app
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build Windows release
+        shell: pwsh
+        run: |
+          cd flutter_app
+          flutter build windows --release
+
+      - name: Package Portable ZIP + Inno Setup installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $releaseDir = "flutter_app\build\windows\x64\runner\Release"
+          if (-not (Test-Path $releaseDir)) {
+            $releaseDir = "flutter_app\build\windows\runner\Release"
+          }
+          New-Item -ItemType Directory -Force -Path "flutter_app\Output" | Out-Null
+
+          Compress-Archive -Path "$releaseDir\*" `
+            -DestinationPath "flutter_app\Output\AbuOmarERP_Windows_x64_Portable.zip" -Force
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=$version" "/DBuildDir=$PWD\$releaseDir" "flutter_app\packaging\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            flutter_app/Output/*.exe
+            flutter_app/Output/*.zip
+          if-no-files-found: error
+
+  # ───────────────────────── Android ─────────────────────────
+  build-android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install deps & build web bundle
+        run: |
+          npm install --no-audit --no-fund
+          npm run build:flutter-assets
+
+      - name: Generate Android runner
+        run: |
+          cd flutter_app
+          flutter create --platforms=android --org "$APP_ORG" --project-name "$APP_PROJECT" .
+          cd ..
+          node scripts/configure-flutter-platforms.mjs
+          cd flutter_app
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build APK
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          cd flutter_app
+          flutter build apk --release \
+            --build-name="$VERSION" \
+            --build-number="${{ github.run_number }}"
+          mkdir -p Output
+          cp build/app/outputs/flutter-apk/app-release.apk Output/AbuOmarERP_Android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: flutter_app/Output/AbuOmarERP_Android.apk
+          if-no-files-found: error
+
+  # ───────────────────────── GitHub Release (عند رفع tag بشكل v1.1.0) ─────────────────────────
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          generate_release_notes: true
