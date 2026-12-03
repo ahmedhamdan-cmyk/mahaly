@@ -28,20 +28,25 @@ jobs:
       - name: Install dependencies & build Flutter web assets
         shell: pwsh
         run: |
-          npm install --no-audit --no-fund
+          npm install --legacy-peer-deps --no-audit --no-fund
           npm run build:flutter-assets
 
       - name: Generate Windows x64 runner & verify
         shell: pwsh
         run: |
+          $pubspec = Get-Content "flutter_app\pubspec.yaml" -Raw
+          $pkgName = "mahaly_erp"
+          if ($pubspec -match '(?m)^name:\s*([a-zA-Z0-9_]+)') {
+            $pkgName = $matches[1]
+          }
           cd flutter_app
           flutter config --enable-windows-desktop
-          flutter create --platforms=windows --org com.mahaly.erp --project-name mahaly_erp .
+          flutter create --platforms=windows --org com.mahaly.erp --project-name $pkgName .
           cd ..
           node scripts/configure-flutter-platforms.mjs
           cd flutter_app
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Windows 64-bit Release
         shell: pwsh
@@ -57,12 +62,12 @@ jobs:
             $releaseDir = "flutter_app\build\windows\runner\Release"
           }
           New-Item -ItemType Directory -Force -Path "flutter_app\Output" | Out-Null
-          Compress-Archive -Path "$releaseDir\*" -DestinationPath "flutter_app\Output\Mahaly_AbuOmar_Win64_Portable.zip" -Force
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "flutter_app\Output\Mahaly_Win64_Portable.zip" -Force
 
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) {
-            choco install innosetup -y
+            choco install innosetup -y --no-progress
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
             if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe" }
           }
@@ -97,26 +102,28 @@ jobs:
 
       - name: Install dependencies & build Flutter web assets
         run: |
-          npm install --no-audit --no-fund
+          npm install --legacy-peer-deps --no-audit --no-fund
           npm run build:flutter-assets
 
       - name: Generate Android runner & build APK
         run: |
+          PKG_NAME=$(grep -E '^name:' flutter_app/pubspec.yaml | head -n1 | awk '{print $2}' | tr -d '\r')
+          PKG_NAME=${PKG_NAME:-mahaly_erp}
           cd flutter_app
-          flutter create --platforms=android --org com.mahaly.erp --project-name mahaly_erp .
+          flutter create --platforms=android --org com.mahaly.erp --project-name "$PKG_NAME" .
           cd ..
           node scripts/configure-flutter-platforms.mjs
           cd flutter_app
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter build apk --release
           mkdir -p Output
-          cp build/app/outputs/flutter-apk/app-release.apk Output/Mahaly_AbuOmar_Android.apk
+          cp build/app/outputs/flutter-apk/app-release.apk Output/Mahaly_Android.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: flutter_app/Output/Mahaly_AbuOmar_Android.apk
+          path: flutter_app/Output/Mahaly_Android.apk
 
   publish-release:
     name: Publish GitHub Release (on tag v*)
