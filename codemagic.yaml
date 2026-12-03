@@ -1,0 +1,121 @@
+workflows:
+  windows-desktop-installer:
+    name: Build Windows Desktop Installer (.exe & .zip)
+    instance_type: windows_x2
+    max_build_duration: 60
+    environment:
+      flutter: stable
+      node: 20
+    triggering:
+      events:
+        - push
+        - tag
+      branch_patterns:
+        - pattern: main
+          include: true
+        - pattern: master
+          include: true
+    cache:
+      cache_paths:
+        - C:\Users\builder\.pub-cache
+        - node_modules
+    scripts:
+      - name: Install Node dependencies and build Flutter web bundle
+        script: |
+          npm ci
+          npm run build:flutter-assets
+      - name: Generate Windows runner & install Flutter packages
+        script: |
+          cd flutter_app
+          flutter config --enable-windows-desktop
+          flutter create --platforms=windows --org com.abuomar.erp --project-name abu_omar_erp .
+          cd ..
+          node scripts/configure-flutter-platforms.mjs
+          cd flutter_app
+          flutter pub get
+          flutter analyze
+      - name: Build Flutter Windows Release
+        script: |
+          cd flutter_app
+          flutter build windows --release
+      - name: Package Portable ZIP and Inno Setup (.exe) Installer
+        script: |
+          $releaseDir = "flutter_app\build\windows\x64\runner\Release"
+          if (-not (Test-Path $releaseDir)) {
+            $releaseDir = "flutter_app\build\windows\runner\Release"
+          }
+          New-Item -ItemType Directory -Force -Path "flutter_app\Output" | Out-Null
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "flutter_app\Output\AbuOmarERP_Windows_Portable.zip" -Force
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            Invoke-WebRequest -Uri "https://jrsoftware.org/download.php/is.exe" -OutFile "innosetup.exe"
+            Start-Process -FilePath ".\innosetup.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe" }
+          }
+          & $iscc "/DBuildDir=$PWD\$releaseDir" "flutter_app\packaging\installer.iss"
+    artifacts:
+      - flutter_app/Output/*.exe
+      - flutter_app/Output/*.zip
+
+  macos-desktop-dmg:
+    name: Build macOS Desktop App (.dmg)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: stable
+      node: 20
+      xcode: latest
+    scripts:
+      - name: Install Node dependencies and build Flutter web bundle
+        script: |
+          npm ci
+          npm run build:flutter-assets
+      - name: Generate macOS runner & build release
+        script: |
+          cd flutter_app
+          flutter config --enable-macos-desktop
+          flutter create --platforms=macos --org com.abuomar.erp --project-name abu_omar_erp .
+          cd ..
+          node scripts/configure-flutter-platforms.mjs
+          cd flutter_app
+          flutter pub get
+          flutter analyze
+          flutter build macos --release
+      - name: Create macOS DMG image
+        script: |
+          mkdir -p flutter_app/Output
+          APP_PATH=$(find flutter_app/build/macos/Build/Products/Release -maxdepth 1 -name "*.app" | head -n 1)
+          hdiutil create -volname "AbuOmarERP" -srcfolder "$APP_PATH" -ov -format UDZO flutter_app/Output/AbuOmarERP_macOS.dmg
+    artifacts:
+      - flutter_app/Output/*.dmg
+
+  android-release-apk:
+    name: Build Android App (.apk & .aab)
+    instance_type: linux_x2
+    max_build_duration: 60
+    environment:
+      flutter: stable
+      node: 20
+      java: 17
+    scripts:
+      - name: Install Node dependencies and build Flutter web bundle
+        script: |
+          npm ci
+          npm run build:flutter-assets
+      - name: Generate Android runner & build APK/AAB
+        script: |
+          cd flutter_app
+          flutter create --platforms=android --org com.abuomar.erp --project-name abu_omar_erp .
+          cd ..
+          node scripts/configure-flutter-platforms.mjs
+          cd flutter_app
+          flutter pub get
+          flutter analyze
+          flutter build apk --release
+          flutter build appbundle --release
+    artifacts:
+      - flutter_app/build/app/outputs/flutter-apk/app-release.apk
+      - flutter_app/build/app/outputs/bundle/release/app-release.aab
